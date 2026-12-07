@@ -8,21 +8,26 @@ common.skipIfInspectorDisabled();
 // evaluation pauses, and so must the Debugger.resume that follows it.
 
 const assert = require('assert');
-const { Session } = require('inspector');
-const { Worker, isMainThread, workerData } = require('worker_threads');
+const { once } = require('events');
+const { Session } = require('inspector/promises');
+const { Worker, isMainThread, parentPort, workerData } =
+  require('worker_threads');
+
+if (!workerData && !isMainThread) {
+  common.skip('This test only works on a main thread');
+}
 
 if (isMainThread) {
   const state = new Int32Array(new SharedArrayBuffer(4));
   globalThis.run = () => {
     Atomics.store(state, 0, 1);
     Atomics.notify(state, 0);
-    // Keep running JavaScript until the worker has posted its second
-    // message, so that the dispatch interrupt it requests is serviced
-    // here, in the middle of the first one.
-    let posted = false;
-    while (!posted) {
-      posted = Atomics.load(state, 0) === 2;
-    }
+    while (Atomics.load(state, 0) !== 2);
+    // The worker has posted its second message, which requested a dispatch
+    // interrupt. Atomics.wait() runs pending interrupts before it times out,
+    // so that interrupt is serviced here, while the first message is still
+    // being dispatched.
+    Atomics.wait(state, 0, 2, 0);
     debugger;  // eslint-disable-line no-debugger
     return 'done';
   };
@@ -31,21 +36,22 @@ if (isMainThread) {
     .on('exit', common.mustCall((code) => assert.strictEqual(code, 0)));
 } else {
   const state = workerData;
-  const session = new Session();
-  session.connectToMainThread();
-  session.on('Debugger.paused', common.mustCall(() => {
-    session.post('Debugger.resume', common.mustSucceed());
-  }));
-  session.post('Debugger.enable', common.mustSucceed());
-  session.post('Runtime.evaluate', { expression: 'run()' },
-               common.mustSucceed(({ result }) => {
-                 assert.strictEqual(result.value, 'done');
-                 session.disconnect();
-               }));
-  Atomics.wait(state, 0, 0);
-  session.post('Runtime.evaluate', { expression: '1 + 1' },
-               common.mustSucceed(({ result }) => {
-                 assert.strictEqual(result.value, 2);
-               }));
-  Atomics.store(state, 0, 2);
+  // Pending inspector replies do not keep the worker alive.
+  parentPort.ref();
+  (async () => {
+    const session = new Session();
+    session.connectToMainThread();
+    await session.post('Debugger.enable');
+    const paused = once(session, 'Debugger.paused');
+    const first = session.post('Runtime.evaluate', { expression: 'run()' });
+    Atomics.wait(state, 0, 0);
+    const second = session.post('Runtime.evaluate', { expression: '1 + 1' });
+    Atomics.store(state, 0, 2);
+    await paused;
+    await session.post('Debugger.resume');
+    assert.strictEqual((await second).result.value, 2);
+    assert.strictEqual((await first).result.value, 'done');
+    session.disconnect();
+    parentPort.unref();
+  })().then(common.mustCall());
 }
