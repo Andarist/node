@@ -809,7 +809,15 @@ class NodeInspectorClient : public V8InspectorClient {
                        "Entering nested loop\n");
 
     while (shouldRunMessageLoop()) {
-      if (interface_) interface_->WaitForFrontendEvent();
+      if (interface_) {
+        interface_->WaitForFrontendEvent();
+        // Dispatch directly instead of relying on the interrupt that Post()
+        // requests. If a message arrived while another one was being
+        // dispatched, that interrupt already ran and found DispatchMessages()
+        // busy, and Post() won't request another while the queue is not
+        // empty.
+        interface_->DispatchMessages();
+      }
       env_->RunAndClearInterrupts();
     }
     running_nested_loop_ = false;
