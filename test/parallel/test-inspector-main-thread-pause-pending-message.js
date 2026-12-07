@@ -48,8 +48,8 @@ if (isMainThread) {
     const second = session.post('Runtime.evaluate', { expression: '1 + 1' });
     Atomics.store(state, 0, 2);
     await paused;
-    await session.post('Debugger.resume');
     assert.strictEqual((await second).result.value, 2);
+    await session.post('Debugger.resume');
     assert.strictEqual((await first).result.value, 'done');
     session.disconnect();
     parentPort.unref();
