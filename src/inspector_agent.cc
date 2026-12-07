@@ -811,11 +811,8 @@ class NodeInspectorClient : public V8InspectorClient {
     while (shouldRunMessageLoop()) {
       if (interface_) {
         interface_->WaitForFrontendEvent();
-        // Dispatch directly instead of relying on the interrupt that Post()
-        // requests. If a message arrived while another one was being
-        // dispatched, that interrupt already ran and found DispatchMessages()
-        // busy, and Post() won't request another while the queue is not
-        // empty.
+        // The interrupt Post() requested may already have run, and done
+        // nothing, while another message was being dispatched.
         interface_->DispatchMessages();
       }
       env_->RunAndClearInterrupts();
